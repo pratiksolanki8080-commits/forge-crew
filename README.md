@@ -2,162 +2,116 @@
 
 # Forge Crew
 
-**Multi-agent runtime for hard environments**
+**A lightweight Python prototype for role-based agent coordination.**
 
-Shared blackboard · per-role budgets · step limits · kill switches  
-Built for long multi-step missions where agents must coordinate without burning money or looping forever.
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)]()
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)]()
+*Multiple roles. Shared state. Explicit execution limits.*
 
 </div>
 
----
+## Overview
 
-### The problem
+Forge Crew is a small coordination skeleton for multi-step workflows. It provides named roles, a shared blackboard for facts and tasks, per-role budgets, tool allow-lists, and a mission-level step and spend cap.
 
-Single-agent demos are easy.  
-**Hard multi-step work** is not:
+The runtime calls user-supplied Python functions for each role. It does not create or call LLM agents by itself.
 
-- Complex games / simulations (partial info, long horizons)
-- Multi-stage security / ops workflows (recon → pivot → act → report)
-- Research pipelines (search → extract → verify → synthesize)
+## Architecture
 
-Typical failure modes:
-- Agents overwrite each other’s state
-- No shared memory of what was already tried
-- Soft budgets ignored → surprise cost
-- Infinite “one more tool call” loops
-- No clean stop when the mission is done or doomed
-
-**Forge Crew** is a small runtime for that world: multiple roles, one shared blackboard, hard ceilings.
-
----
-
-### What you get
-
-| Piece | Job |
-|-------|-----|
-| **Blackboard** | Shared structured memory (facts, plans, open tasks, artifacts) |
-| **Roles** | Named agents with their own tool allow-lists + budgets |
-| **Mission** | Global step limit + global budget + success/fail conditions |
-| **Kill Switch** | Same hard ceilings as [agent-kill-switch](https://github.com/pratiksolanki8080-commits/agent-kill-switch) — per role and global |
-| **Trace** | Append-only log of who did what and why it stopped |
-
-Not a full “AGI OS”. A **coordination + control** layer you can drop around your own agent functions.
-
----
-
-### 30-second picture
-
-```
-                 ┌──────── MISSION (global budget + step cap) ────────┐
-                 │                                                    │
-   Scout ──┐     │   ┌──────────────────────────────────────────┐     │
-   Analyst ├──►  │   │              BLACKBOARD                  │     │
-   Actor  ──┘     │   │  facts · tasks · artifacts · decisions   │     │
-                 │   └──────────────────────────────────────────┘     │
-                 │              ▲ write / read                         │
-                 │              │                                      │
-                 │         per-role Guard (money / tools / retries)    │
-                 └────────────────────────────────────────────────────┘
+```text
+                 Mission controller
+          global spend cap + step limit
+                         |
+            +------------+------------+
+            |            |            |
+          Scout        Analyst      Executor
+            |            |            |
+            +------------+------------+
+                         |
+                    Blackboard
+             facts · tasks · artifacts · log
 ```
 
----
+## Implemented components
 
-### Quick start
+- **Blackboard:** thread-protected writes for facts, tasks, artifacts, and an append-only event log.
+- **Roles:** user-provided step functions, optional tool allow-lists, per-role spend limits, and per-role step caps.
+- **Mission loop:** round-robin role scheduling with mission-wide step and spend limits.
+- **Failure reporting:** records role failures and returns a structured mission result.
+- **Demo:** a small example mission showing role coordination.
+
+## Quick start
 
 ```bash
 git clone https://github.com/pratiksolanki8080-commits/forge-crew
 cd forge-crew
+python -m venv .venv
+
+# Windows
+.venv\\Scripts\\activate
+
+# macOS / Linux
+source .venv/bin/activate
+
 pip install -e .
 python -m forgecrew.demo
 ```
 
-Minimal code:
+## Minimal example
 
 ```python
 from forgecrew import Blackboard, Mission, Role, run_mission
 
 board = Blackboard()
 
-scout = Role(
-    name="scout",
-    tools=["search", "read"],
-    budget_usd=1.0,
-    step_fn=my_scout_fn,   # fn(board, role) -> None
-)
+def scout(board, ctx):
+    ctx.use_tool("search", cost_usd=0.05)
+    board.set_fact("target", "example")
 
-analyst = Role(
-    name="analyst",
-    tools=["analyze", "write_note"],
-    budget_usd=1.5,
-    step_fn=my_analyst_fn,
-)
+def analyst(board, ctx):
+    target = board.get_fact("target")
+    board.put_artifact("analysis", {"target": target})
 
 mission = Mission(
-    name="recon-and-report",
-    roles=[scout, analyst],
+    name="research",
+    roles=[
+        Role(name="scout", step_fn=scout, tools=["search"], budget_usd=1.0),
+        Role(name="analyst", step_fn=analyst, budget_usd=1.0),
+    ],
     board=board,
-    max_steps=20,
-    global_budget_usd=3.0,
+    max_steps=10,
+    global_budget_usd=2.0,
 )
 
 result = run_mission(mission)
 print(result.status, result.reason)
-print(board.snapshot())
 ```
 
----
+## Scope and limitations
 
-### Hard environment patterns (what this is for)
+- Role functions are supplied by the application; no LLM/provider integration is included.
+- The mission loop is sequential round-robin, not parallel scheduling.
+- Blackboard writes are lock-protected, while reads are simple in-memory lookups.
+- Current mission budget accounting is based on costs charged through the role context.
+- Persistence, restart recovery, distributed coordination, and trace export are not implemented.
 
-**Complex games / sims**  
-Roles = scout / planner / executor. Blackboard holds map facts, failed tactics, resources. Global step cap stops infinite play.
+## Development
 
-**Multi-step security / ops workflows**  
-Roles = recon / correlator / reporter. Blackboard holds hosts, evidence, open questions. Permission allow-lists keep each role in its lane. (For *authorized* lab / CTF / your own systems only.)
+```bash
+pip install -e ".[dev]"
+pytest
+```
 
-**Research / OSINT-style pipelines**  
-Roles = gatherer / verifier / writer. Blackboard holds sources, claims, contradictions.
+## Roadmap
 
-Same runtime. Different `step_fn`s.
+- Add automated tests for mission termination and shared-state behavior.
+- Add pluggable LLM/tool adapters.
+- Add persistence and resumable mission state.
+- Add bounded retries and structured trace export.
+- Explore parallel role scheduling with clear concurrency semantics.
 
----
+## Author
 
-### Design rules
+**Pratik Solanki** · [GitHub](https://github.com/pratiksolanki8080-commits) · [Email](mailto:pratiksolanki8080@gmail.com)
 
-1. **Shared state is explicit** — blackboard, not hidden chat history  
-2. **Hard ceilings** — money + steps; model cannot negotiate  
-3. **Roles are narrow** — tool allow-lists per role  
-4. **Trace everything** — who wrote what, who got killed, why mission ended  
-5. **Your brain, our skeleton** — you plug in the actual LLM/tool calls
-
----
-
-### Status
-
-- [x] Blackboard (facts / tasks / artifacts)
-- [x] Role + per-role budget & tool allow-list
-- [x] Mission loop with global step + budget caps
-- [x] Demo mission (scout → analyst → done)
-- [ ] Pluggable LLM adapters
-- [ ] Parallel role scheduling
-- [ ] Persistence (save/load mission)
-
----
-
-### Related
-
-- [Agent Kill Switch](https://github.com/pratiksolanki8080-commits/agent-kill-switch) — the single-agent hard ceiling this builds on  
-- [Durable Agent](https://github.com/pratiksolanki8080-commits/durable-agent) — crash-resilient single runtime in Rust
-
----
-
-<div align="center">
-
-**Pratik Solanki** · Agent infrastructure · Open to internships
-
-**Many agents. One board. Hard limits.**
-
-</div>
